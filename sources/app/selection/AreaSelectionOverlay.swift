@@ -583,7 +583,7 @@ final class AreaSelectionView: NSView {
         delegate?.areaSelectionViewDidBeginDrawing(self)
         selectionRect = bounds
         interactionState = .adjusting
-        showOverlay = true
+        showOverlay = false
         showActionButtons()
         needsDisplay = true
     }

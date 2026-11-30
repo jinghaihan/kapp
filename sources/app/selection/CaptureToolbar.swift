@@ -15,6 +15,7 @@ struct CaptureToolbar: View {
 
     private var dark: Bool { colorScheme == .dark }
     private var foreground: Color { dark ? .white.opacity(0.6) : Color(white: 0.5) }
+    private var selectedIconColor: Color { dark ? .white : Color(red: 0, green: 122.0 / 255, blue: 1) }
 
     var body: some View {
         ZStack {
@@ -56,13 +57,14 @@ struct CaptureToolbar: View {
                 .frame(width: 200)
                 .position(x: 364, y: 32)
             } else {
-                icon("crop", label: "Dimensions", action: dimensions)
-                    .disabled(controls.isFullScreen)
-                    .position(x: 44, y: 32)
+                icon("crop", label: "Dimensions", action: dimensions).position(x: 44, y: 32)
                 icon("applications", label: "Record Window", action: pickWindow).position(x: 132, y: 32)
                 icon(controls.isFullScreen ? "exit-fullscreen" : "fullscreen",
                      label: controls.isFullScreen ? "Exit Full Screen" : "Record Full Screen",
-                     action: fullScreen).position(x: 332, y: 32)
+                     action: fullScreen)
+                    .foregroundStyle(controls.isFullScreen ? selectedIconColor : foreground)
+                    .accessibilityAddTraits(controls.isFullScreen ? .isSelected : [])
+                    .position(x: 332, y: 32)
                 icon("more", label: "Options") { CaptureOptionsMenu.present(model: model) }
                     .position(x: 420, y: 32)
             }

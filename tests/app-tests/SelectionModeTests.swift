@@ -12,13 +12,16 @@ struct SelectionModeTests {
         let delegate = SelectionObserver()
         view.delegate = delegate
         draw(view, from: CGPoint(x: 50, y: 60), to: CGPoint(x: 220, y: 180))
+        #expect(try drawsSelectionOverlay(view))
         view.selectFullScreen()
+        #expect(try !drawsSelectionOverlay(view))
         confirm(view)
         #expect(delegate.rect?.size == CGSize(width: 600, height: 400))
         view.showDimensions() // Kap ignores the crop control while fullscreen is selected.
         confirm(view)
         #expect(delegate.rect?.size == CGSize(width: 600, height: 400))
         view.selectFullScreen()
+        #expect(try drawsSelectionOverlay(view))
         confirm(view)
         #expect(delegate.rect == CGRect(x: screen.frame.minX + 50, y: screen.frame.minY + 60,
                                         width: 170, height: 120))
@@ -37,6 +40,24 @@ struct SelectionModeTests {
         draw(view, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 350, y: 250))
         confirm(view)
         #expect(delegate.rect?.size == CGSize(width: 250, height: 150))
+    }
+
+    private func drawsSelectionOverlay(_ view: AreaSelectionView) throws -> Bool {
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width), pixelsHigh: Int(view.bounds.height),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        context.cgContext.clear(view.bounds)
+        view.draw(view.bounds)
+
+        return (0..<bitmap.pixelsHigh).contains { row in
+            (bitmap.colorAt(x: 0, y: row)?.alphaComponent ?? 0) > 0
+        }
     }
 
     private func draw(_ view: AreaSelectionView, from start: CGPoint, to end: CGPoint) {
