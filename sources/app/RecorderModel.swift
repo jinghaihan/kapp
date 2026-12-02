@@ -28,7 +28,11 @@ final class RecorderModel {
             self?.border.dismiss()
             self?.onFinished?(url)
         }
-        session.onError = { [weak self] error in self?.onError?(error) }
+        session.onError = { [weak self] error in
+            guard let self else { return }
+            if !session.state.isRecording { border.dismiss() }
+            onError?(error)
+        }
     }
 
     var canSelect: Bool { session.state == .idle && !isSelecting }
@@ -75,6 +79,7 @@ final class RecorderModel {
 
     func stop() async {
         guard session.state.isRecording else { return }
+        border.dismiss()
         do { try await session.stop() } catch { onError?(error) }
     }
 

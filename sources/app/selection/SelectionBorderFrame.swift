@@ -21,11 +21,8 @@ final class SelectionBorderFrame {
     func show(screenRect: CGRect) {
         dismiss()
 
-        let expansion: CGFloat = 8
-        let expandedRect = screenRect.insetBy(dx: -expansion, dy: -expansion)
-
         let panel = NSPanel(
-            contentRect: expandedRect,
+            contentRect: screenRect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -39,7 +36,7 @@ final class SelectionBorderFrame {
         panel.ignoresMouseEvents = true
         panel.isReleasedWhenClosed = false
 
-        let borderView = SelectionBorderView(frame: NSRect(origin: .zero, size: expandedRect.size))
+        let borderView = SelectionBorderView(frame: NSRect(origin: .zero, size: screenRect.size))
         panel.contentView = borderView
         panel.orderFront(nil)
 
@@ -57,14 +54,18 @@ final class SelectionBorderFrame {
 // MARK: - SelectionBorderView
 
 /// Draws only a dashed rectangular border, nothing else.
-private final class SelectionBorderView: NSView {
-
-    private let expansion: CGFloat = 8
+final class SelectionBorderView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
+        Self.drawBorder(in: context, bounds: bounds)
+    }
 
-        let borderRect = bounds.insetBy(dx: expansion - 2, dy: expansion - 2)
+    static func drawBorder(in context: CGContext, bounds: CGRect) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        // Keep both strokes inside the capture bounds, including at display edges.
+        let borderRect = bounds.insetBy(dx: 2, dy: 2)
 
         // Black outline underneath for contrast on light backgrounds
         context.setStrokeColor(NSColor.black.withAlphaComponent(0.6).cgColor)

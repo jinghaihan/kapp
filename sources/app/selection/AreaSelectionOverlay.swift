@@ -428,6 +428,11 @@ final class AreaSelectionView: NSView {
 
         guard let context = NSGraphicsContext.current?.cgContext else { return }
 
+        if controls.isFullScreen {
+            SelectionBorderView.drawBorder(in: context, bounds: bounds)
+            return
+        }
+
         // Only draw the dimmed overlay after the user starts drawing
         guard showOverlay else { return }
 

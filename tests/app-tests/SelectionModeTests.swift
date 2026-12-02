@@ -42,9 +42,36 @@ struct SelectionModeTests {
         #expect(delegate.rect?.size == CGSize(width: 250, height: 150))
     }
 
-    private func drawsSelectionOverlay(_ view: AreaSelectionView) throws -> Bool {
+    @Test(arguments: [1, 2])
+    func fullScreenSelectionShowsEveryBorderWithoutDimming(scale: Int) throws {
+        let screen = try #require(NSScreen.main)
+        let view = AreaSelectionView(frame: CGRect(x: 0, y: 0, width: 600, height: 400),
+                                     screen: screen, model: RecorderModel())
+        view.selectFullScreen()
+        let bitmap = try render(view, scale: scale)
+        let width = bitmap.pixelsWide
+        let height = bitmap.pixelsHigh
+        let band = 4 * scale
+        let edges = [
+            (0..<width, 0..<band),
+            (0..<width, (height - band)..<height),
+            (0..<band, 0..<height),
+            ((width - band)..<width, 0..<height)
+        ]
+        for (columns, rows) in edges {
+            #expect(rows.contains { y in
+                columns.contains { x in
+                    (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.4
+                }
+            }, "Selecting full screen must show a border on every edge before recording starts.")
+        }
+        #expect(bitmap.colorAt(x: width / 2, y: height / 2)?.alphaComponent == 0)
+    }
+
+    private func render(_ view: AreaSelectionView, scale: Int = 1) throws -> NSBitmapImageRep {
         let bitmap = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width), pixelsHigh: Int(view.bounds.height),
+            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * scale,
+            pixelsHigh: Int(view.bounds.height) * scale,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         ))
@@ -52,9 +79,14 @@ struct SelectionModeTests {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current = context
-        context.cgContext.clear(view.bounds)
+        context.cgContext.clear(CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+        context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         view.draw(view.bounds)
+        return bitmap
+    }
 
+    private func drawsSelectionOverlay(_ view: AreaSelectionView) throws -> Bool {
+        let bitmap = try render(view)
         return (0..<bitmap.pixelsHigh).contains { row in
             (bitmap.colorAt(x: 0, y: row)?.alphaComponent ?? 0) > 0
         }
