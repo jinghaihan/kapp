@@ -31,12 +31,12 @@ struct PlaybackControls: View {
                                     Image(nsImage: thumbnail).resizable().aspectRatio(contentMode: .fit)
                                         .frame(width: 132, height: 72).background(.black)
                                 }
-                                Text(previewTimestamp(max(0, time - (model.range?.start ?? 0))) + " (" + previewTimestamp(model.range?.duration ?? 0) + ")")
+                                Text(previewLabel(time))
                                     .font(.system(size: 10)).frame(width: 132, height: 16)
                                     .background(.black.opacity(0.8))
                             }
                             .clipShape(.rect(cornerRadius: 4))
-                            .offset(x: geometry.size.width * 0.6 * model.hoverFraction - 66, y: -36)
+                            .offset(x: TrimGeometry.position(for: time, duration: model.fullDuration, width: geometry.size.width * 0.6) - 66, y: -36)
                             .allowsHitTesting(false)
                         }
                     }
@@ -76,5 +76,16 @@ struct PlaybackControls: View {
     private func previewTimestamp(_ seconds: Double) -> String {
         let hundredths = max(0, Int(seconds * 100))
         return String(format: "%d:%02d.%02d", hundredths / 6000, hundredths / 100 % 60, hundredths % 100)
+    }
+
+    private func previewLabel(_ time: Double) -> String {
+        guard let range = model.range else { return previewTimestamp(time) }
+        if model.isResizingRange {
+            return previewTimestamp(time) + " (" + previewTimestamp(range.duration) + ")"
+        }
+        if time >= range.start, time <= range.end {
+            return previewTimestamp(time - range.start) + " (" + previewTimestamp(range.duration) + ")"
+        }
+        return previewTimestamp(time)
     }
 }

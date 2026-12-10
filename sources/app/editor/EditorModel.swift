@@ -23,7 +23,6 @@ final class EditorModel {
     private(set) var frameRate = 60
     private(set) var hoverTime: Double?
     private(set) var thumbnail: NSImage?
-    private(set) var hoverFraction = 0.0
     private(set) var isResizingRange = false
     var format: ExportFormat = .mp4 {
         didSet {
@@ -53,6 +52,8 @@ final class EditorModel {
     private var isClosed = false
     private var isWindowFocused = true
     private var resumePlaybackOnFocus = false
+    @ObservationIgnored private var seekGeneration = 0
+    @ObservationIgnored private var isSeeking = false
 
     init(source: URL, settings: AppSettings = .shared) {
         self.source = source
@@ -116,14 +117,15 @@ final class EditorModel {
             updatePlaybackBounds()
             timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
                 let seconds = time.seconds
-                Task { @MainActor in self?.currentTime = seconds }
+                Task { @MainActor in
+                    guard let self, !self.isClosed, !self.isSeeking, !self.isResizingRange else { return }
+                    self.currentTime = seconds
+                }
             }
             endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player.currentItem, queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.isPlaying, let range = self.range else { return }
-                    self.player.seek(to: range.timeRange.start, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-                        Task { @MainActor in if finished, self?.isPlaying == true { self?.player.play() } }
-                    }
+                    self.seek(to: range.start)
                 }
             }
             if autoPlay {
@@ -139,8 +141,8 @@ final class EditorModel {
             pausePlayback()
         } else {
             isPlaying = true
-            if currentTime >= range.end - 1.0 / 600 { seek(to: range.start) }
-            player.play()
+            if currentTime < range.start || currentTime >= range.end - 1.0 / 600 { seek(to: range.start) }
+            if !isSeeking { player.play() }
         }
     }
 
@@ -164,8 +166,19 @@ final class EditorModel {
     func seek(to time: Double) {
         guard let range else { return }
         let target = min(max(time, range.start), max(range.start, range.end - 1.0 / 600))
+        player.pause()
+        seekGeneration += 1
+        let generation = seekGeneration
+        isSeeking = true
         currentTime = target
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, !self.isClosed, self.seekGeneration == generation else { return }
+                self.isSeeking = false
+                guard finished else { self.pausePlayback(); return }
+                if self.isPlaying, self.isWindowFocused { self.player.play() }
+            }
+        }
     }
 
     func beginDragging() {
@@ -181,9 +194,8 @@ final class EditorModel {
     }
 
     func showThumbnail(at fraction: Double) {
-        guard let range else { return }
-        hoverFraction = min(1, max(0, fraction))
-        let time = range.start + hoverFraction * range.duration
+        guard range != nil else { return }
+        let time = min(1, max(0, fraction)) * fullDuration
         if let hoverTime, abs(time - hoverTime) < 0.05 { return }
         hoverTime = time
         thumbnailTask?.cancel()
@@ -193,6 +205,8 @@ final class EditorModel {
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 264, height: 152)
+                generator.requestedTimeToleranceBefore = .zero
+                generator.requestedTimeToleranceAfter = .zero
                 let result = try await generator.image(at: CMTime(seconds: min(time, fullDuration - 1.0 / 600), preferredTimescale: 600))
                 try Task.checkCancellation()
                 thumbnail = NSImage(cgImage: result.image, size: .zero)
@@ -218,8 +232,7 @@ final class EditorModel {
         updatePlaybackBounds()
         seek(to: start != nil ? updated.start : updated.end)
         if isResizingRange {
-            hoverTime = currentTime
-            hoverFraction = (start != nil ? updated.start : updated.end) / fullDuration
+            hoverTime = start != nil ? updated.start : updated.end
         }
     }
 

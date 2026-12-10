@@ -54,8 +54,10 @@ final class TrimRangeControl: NSView {
         let end = x(range.end)
         NSColor.white.withAlphaComponent(0.2).setFill()
         NSBezierPath(roundedRect: NSRect(x: 0, y: y, width: bounds.width, height: 4), xRadius: 2, yRadius: 2).fill()
+        NSColor.white.withAlphaComponent(0.4).setFill()
+        NSBezierPath(roundedRect: NSRect(x: start, y: y, width: end - start, height: 4), xRadius: 2, yRadius: 2).fill()
         let fraction = min(1, max(0, (time - range.start) / range.duration))
-        let progress = NSBezierPath(roundedRect: NSRect(x: 0, y: y, width: bounds.width * fraction, height: 4), xRadius: 2, yRadius: 2)
+        let progress = NSBezierPath(roundedRect: NSRect(x: start, y: y, width: (end - start) * fraction, height: 4), xRadius: 2, yRadius: 2)
         NSGradient(colors: [NSColor(red: 0.576, green: 0, blue: 1, alpha: 1),
                             NSColor(red: 0.322, green: 0.447, blue: 0.886, alpha: 1),
                             NSColor(red: 0.02, green: 0.902, blue: 0.71, alpha: 1)])?.draw(in: progress, angle: 0)
@@ -75,6 +77,8 @@ final class TrimRangeControl: NSView {
         if dragging != .seek {
             model?.beginDragging()
             update(at: point.x)
+        } else {
+            showPreview(at: point.x)
         }
     }
 
@@ -89,7 +93,7 @@ final class TrimRangeControl: NSView {
     override func mouseMoved(with event: NSEvent) {
         guard dragging == nil || dragging == .seek else { return }
         let point = convert(event.locationInWindow, from: nil)
-        model?.showThumbnail(at: min(1, max(0, point.x / max(1, bounds.width))))
+        showPreview(at: point.x)
     }
 
     override func mouseExited(with event: NSEvent) { model?.hideThumbnail() }
@@ -109,18 +113,20 @@ final class TrimRangeControl: NSView {
 
     override func mouseUp(with event: NSEvent) {
         guard dragging != nil else { return }
-        update(at: convert(event.locationInWindow, from: nil).x)
+        let point = convert(event.locationInWindow, from: nil)
+        update(at: point.x)
         let wasResizing = dragging != .seek
         dragging = nil
         if wasResizing { model?.endDragging() }
+        if bounds.contains(point) { showPreview(at: point.x) }
     }
 
     override func keyDown(with event: NSEvent) {
         guard isEnabled else { return }
         switch event.keyCode {
         case 49: model?.togglePlayback()
-        case 123: model?.seek(to: time - 1.0 / 30)
-        case 124: model?.seek(to: time + 1.0 / 30)
+        case 123: model?.seek(to: time - 1.0 / Double(model?.originalFrameRate ?? 30))
+        case 124: model?.seek(to: time + 1.0 / Double(model?.originalFrameRate ?? 30))
         default: super.keyDown(with: event)
         }
     }
@@ -131,8 +137,8 @@ final class TrimRangeControl: NSView {
         case .start: model?.updateTrim(start: value)
         case .end: model?.updateTrim(end: value)
         case .seek:
-            if let range {
-                model?.seek(to: range.start + min(1, max(0, position / max(1, bounds.width))) * range.duration)
+            if let range, value >= range.start, value <= range.end {
+                model?.seek(to: value)
             }
         case nil: break
         }
@@ -140,5 +146,10 @@ final class TrimRangeControl: NSView {
 
     private func x(_ time: Double) -> Double {
         TrimGeometry.position(for: time, duration: duration, width: bounds.width)
+    }
+
+    private func showPreview(at position: Double) {
+        guard duration > 0 else { return }
+        model?.showThumbnail(at: TrimGeometry.time(at: position, duration: duration, width: bounds.width) / duration)
     }
 }
