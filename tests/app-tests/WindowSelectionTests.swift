@@ -3,22 +3,42 @@ import Testing
 @testable import Kapp
 
 struct WindowSelectionTests {
+    @Test func nearlyInvisibleUtilityWindowDoesNotInterceptThePointer() {
+        // Actual bounds and opacity of a retained CodexBar window, positioned
+        // partly above the secondary display in front of the browser.
+        let helper = WindowHitRegion(id: 1, frame: CGRect(x: 1439, y: -155, width: 1200, height: 1055))
+        let browser = WindowHitRegion(id: 2, frame: CGRect(x: 1440, y: 88, width: 1920, height: 992))
+        let windows: [(WindowHitRegion, Double)] = [(helper, 0.001000000047497451), (browser, 1)]
+        let visible = windows.filter { WindowSelectionPolicy.isVisible(alpha: $0.1) }.map(\.0)
+        #expect(WindowHitRegion.hit(at: CGPoint(x: 2000, y: 500), in: visible) == browser)
+    }
+
+    @Test func visibleTranslucentWindowsRemainSelectable() {
+        #expect(WindowSelectionPolicy.isVisible(alpha: 0.5))
+        #expect(WindowSelectionPolicy.isVisible(alpha: 1))
+        #expect(!WindowSelectionPolicy.isVisible(alpha: 0))
+        #expect(!WindowSelectionPolicy.isVisible(alpha: .nan))
+    }
+
     @Test func transparentFullScreenDockSurfaceDoesNotHideChatGPT() {
-        let windows: [(String, Int, WindowHitRegion)] = [
-            ("com.apple.dock", 20, WindowHitRegion(id: 1, frame: CGRect(x: 0, y: 0, width: 1440, height: 900))),
-            ("com.openai.codex", 0, WindowHitRegion(id: 2, frame: CGRect(x: 104, y: 52, width: 1132, height: 787)))
+        let windows: [(Int, WindowHitRegion)] = [
+            (20, WindowHitRegion(id: 1, frame: CGRect(x: 0, y: 0, width: 1440, height: 900))),
+            (0, WindowHitRegion(id: 2, frame: CGRect(x: 104, y: 52, width: 1132, height: 787)))
         ]
         let eligible = windows.filter {
-            WindowSelectionPolicy.isApplicationWindow(bundleIdentifier: $0.0, layer: $0.1)
-        }.map(\.2)
+            WindowSelectionPolicy.isApplicationWindow(layer: $0.0)
+        }.map(\.1)
         #expect(WindowHitRegion.hit(at: CGPoint(x: 630, y: 560), in: eligible)?.id == 2)
     }
 
     @Test func floatingAppWindowsRemainSelectableButMenuBarHelpersDoNot() {
-        #expect(WindowSelectionPolicy.isApplicationWindow(bundleIdentifier: "com.example.editor", layer: 3))
-        #expect(WindowSelectionPolicy.isApplicationWindow(bundleIdentifier: "com.google.Chrome", layer: 0))
-        #expect(!WindowSelectionPolicy.isApplicationWindow(bundleIdentifier: "com.example.menu", layer: 25))
-        #expect(!WindowSelectionPolicy.isApplicationWindow(bundleIdentifier: "com.apple.WindowManager", layer: 0))
+        #expect(WindowSelectionPolicy.isApplicationWindow(layer: 0))
+        #expect(WindowSelectionPolicy.isApplicationWindow(layer: 3))
+        #expect(WindowSelectionPolicy.isApplicationWindow(layer: 8))
+        #expect(WindowSelectionPolicy.isApplicationWindow(layer: 19))
+        #expect(!WindowSelectionPolicy.isApplicationWindow(layer: 20))
+        #expect(!WindowSelectionPolicy.isApplicationWindow(layer: 25))
+        #expect(!WindowSelectionPolicy.isApplicationWindow(layer: -1))
     }
 
     @Test func overlapUsesStackingOrderRatherThanWindowSize() {

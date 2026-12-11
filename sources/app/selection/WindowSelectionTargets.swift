@@ -26,13 +26,16 @@ struct WindowHitRegion: Equatable {
 }
 
 enum WindowSelectionPolicy {
-    static func isApplicationWindow(bundleIdentifier: String?, layer: Int) -> Bool {
-        // The Dock exposes an on-screen, fully opaque WindowServer surface that
-        // covers the display even when its actual contents are transparent. It
-        // survives excludingDesktopWindows and must not occlude real app targets.
-        let systemShells = ["com.apple.dock", "com.apple.WindowManager", "com.apple.systemuiserver", "com.apple.loginwindow"]
-        return !systemShells.contains(bundleIdentifier ?? "")
-            && layer >= 0 && layer < NSWindow.Level.mainMenu.rawValue
+    static func isVisible(alpha: Double) -> Bool {
+        // Some apps keep utility windows alive at alpha 0.001 instead of hiding
+        // them. Their large frames must not intercept selection of visible apps.
+        alpha >= 0.01
+    }
+
+    static func isApplicationWindow(layer: Int) -> Bool {
+        // Include normal, floating, modal and utility windows. Exclude desktop
+        // surfaces and system overlay levels without identifying their owners.
+        layer >= NSWindow.Level.normal.rawValue && layer < Int(CGWindowLevelForKey(.dockWindow))
     }
 }
 
@@ -64,8 +67,7 @@ final class WindowSelectionTargets {
         let eligible = Dictionary(uniqueKeysWithValues: windows.filter {
             $0.isOnScreen && $0.owningApplication != nil && $0.owningApplication?.processID != ownPID
                 && $0.frame.width >= 24 && $0.frame.height >= 24
-                && WindowSelectionPolicy.isApplicationWindow(
-                    bundleIdentifier: $0.owningApplication?.bundleIdentifier, layer: $0.windowLayer)
+                && WindowSelectionPolicy.isApplicationWindow(layer: $0.windowLayer)
         }.map { ($0.windowID, $0) })
         self.windows = eligible
         refreshRegions()
@@ -78,7 +80,7 @@ final class WindowSelectionTargets {
         regions = info.compactMap { item in
             guard let id = item[kCGWindowNumber as String] as? CGWindowID,
                   windows[id] != nil,
-                  (item[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  WindowSelectionPolicy.isVisible(alpha: item[kCGWindowAlpha as String] as? Double ?? 1),
                   let bounds = item[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
             return WindowHitRegion(id: id, frame: frame)
@@ -100,8 +102,12 @@ final class WindowSelectionTargets {
             webArea = BrowserContentRegion.find(in: window, frame: region.frame, at: point)
         }
         let content = webArea.flatMap { $0.contains(point) ? $0 : nil }
-        let rect = WindowHitRegion.appKitRect(content ?? region.frame, primaryScreenTop: top)
-        return content != nil ? .area(rect) : .window(window, screenRect: rect)
+        if let content, content != region.frame {
+            return .area(WindowHitRegion.appKitRect(content, primaryScreenTop: top))
+        }
+        // A full-window web view still benefits from native window capture and
+        // tracking. Crop only when the page really occupies a smaller rectangle.
+        return .window(window, screenRect: WindowHitRegion.appKitRect(region.frame, primaryScreenTop: top))
     }
 }
 
@@ -111,9 +117,14 @@ final class WindowSelectionTargets {
 private enum BrowserContentRegion {
     static func find(in window: SCWindow, frame windowFrame: CGRect, at point: CGPoint) -> CGRect? {
         guard AXIsProcessTrusted(), let app = window.owningApplication,
-              ["com.google.Chrome", "com.google.Chrome.canary", "com.microsoft.edgemac", "com.apple.Safari",
-               "company.thebrowser.Browser", "com.brave.Browser", "org.chromium.Chromium"].contains(app.bundleIdentifier)
+              let url = NSRunningApplication(processIdentifier: app.processID)?.bundleURL,
+              let bundle = Bundle(url: url),
+              let urlTypes = bundle.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
         else { return nil }
+        // Discover browser capability from standard URL registrations, rather
+        // than maintaining a list of supported browser bundle identifiers.
+        let schemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        guard schemes.contains(where: { ["http", "https"].contains($0.lowercased()) }) else { return nil }
         let application = AXUIElementCreateApplication(app.processID)
         AXUIElementSetMessagingTimeout(application, 0.05)
         var element: AXUIElement?
