@@ -60,6 +60,8 @@ final class AreaSelectionOverlay {
     private var panels: [AreaSelectionPanel] = []
     private var overlayViews: [AreaSelectionView] = []
     private var continuation: CheckedContinuation<AreaSelectionResult?, Never>?
+    private var presentationID = UUID()
+    private var previewTimer: Timer?
 
     private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "Kapp",
@@ -71,6 +73,8 @@ final class AreaSelectionOverlay {
     /// Presents the area selection overlay on all connected displays
     /// - Returns: The selected area result, or nil if cancelled
     func present(model: RecorderModel, showWindowMenu: Bool = false) async -> AreaSelectionResult? {
+        let requestID = UUID()
+        presentationID = requestID
         let screens = NSScreen.screens
         guard !screens.isEmpty else {
             logger.error("No screens available")
@@ -78,6 +82,10 @@ final class AreaSelectionOverlay {
         }
 
         logger.info("Presenting area selection on \(screens.count) screen(s)")
+
+        let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard presentationID == requestID, !Task.isCancelled else { return nil }
+        let targets = WindowSelectionTargets(windows: content?.windows ?? [])
 
         return await withCheckedContinuation { continuation in
             self.continuation = continuation
@@ -91,6 +99,10 @@ final class AreaSelectionOverlay {
                     model: model
                 )
                 overlayView.delegate = self
+                overlayView.targetAtPoint = { targets.target(at: $0) }
+                overlayView.canPreviewWindow = { [weak self] in
+                    self?.overlayViews.allSatisfy { $0.isAwaitingSelection } ?? false
+                }
 
                 panel.contentView = overlayView
                 panel.orderFront(nil)
@@ -104,6 +116,13 @@ final class AreaSelectionOverlay {
             let active = panels.first { $0.frame.contains(NSEvent.mouseLocation) } ?? panels.first
             active?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            (active?.contentView as? AreaSelectionView)?.previewWindow(at: NSEvent.mouseLocation)
+            previewTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    for view in self.overlayViews { view.previewWindow(at: NSEvent.mouseLocation) }
+                }
+            }
             if showWindowMenu, let view = active?.contentView as? AreaSelectionView {
                 Task { await view.showWindowMenu() }
             }
@@ -111,6 +130,7 @@ final class AreaSelectionOverlay {
     }
 
     func cancel() {
+        presentationID = UUID()
         dismiss()
         continuation?.resume(returning: nil)
         continuation = nil
@@ -119,6 +139,8 @@ final class AreaSelectionOverlay {
     // MARK: - Private Methods
 
     private func dismiss() {
+        previewTimer?.invalidate()
+        previewTimer = nil
         for panel in panels {
             panel.orderOut(nil)
             panel.close()
@@ -190,6 +212,7 @@ protocol AreaSelectionViewDelegate: AnyObject {
 
 private enum InteractionState {
     case idle
+    case pointing(origin: CGPoint, target: WindowSelectionTarget?)
     case drawing(origin: CGPoint)
     case adjusting
     case moving(offset: CGPoint)
@@ -220,6 +243,13 @@ final class AreaSelectionView: NSView {
     private(set) var selectedWindow: SCWindow?
     private var interactionState: InteractionState = .idle
     private var trackingArea: NSTrackingArea?
+    var targetAtPoint: ((CGPoint) -> WindowSelectionTarget?)?
+    var canPreviewWindow: (() -> Bool)?
+    private var hoveredTarget: WindowSelectionTarget?
+    var isAwaitingSelection: Bool {
+        if case .idle = interactionState { return true }
+        return false
+    }
 
     /// Whether the dimmed overlay should be shown (only after user starts drawing)
     private var showOverlay = false
@@ -267,6 +297,7 @@ final class AreaSelectionView: NSView {
         areaBeforeFullScreen = .zero
         controls.isFullScreen = false
         selectedWindow = nil
+        hoveredTarget = nil
         interactionState = .idle
         showOverlay = false
         hideActionButtons()
@@ -286,7 +317,7 @@ final class AreaSelectionView: NSView {
     private func setupTrackingArea() {
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .activeAlways, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -346,11 +377,11 @@ final class AreaSelectionView: NSView {
             // Clicking outside the selection starts a new one
             else {
                 hideActionButtons()
-                beginDrawing(at: point)
+                beginPointing(at: point)
             }
 
         case .idle:
-            beginDrawing(at: point)
+            beginPointing(at: point)
 
         default:
             break
@@ -364,6 +395,13 @@ final class AreaSelectionView: NSView {
         let clampedPoint = clampToView(point)
 
         switch interactionState {
+        case .pointing(let origin, _):
+            guard hypot(point.x - origin.x, point.y - origin.y) >= 4 else { return }
+            hideActionButtons()
+            hoveredTarget = nil
+            beginDrawing(at: origin)
+            selectionRect = rectFrom(origin, to: clampedPoint)
+
         case .drawing(let origin):
             selectionRect = rectFrom(origin, to: clampedPoint)
 
@@ -389,6 +427,13 @@ final class AreaSelectionView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         switch interactionState {
+        case .pointing(_, let target):
+            if let target {
+                lockTarget(target)
+            } else {
+                interactionState = .idle
+            }
+
         case .drawing:
             if selectionRect.width >= minimumSize && selectionRect.height >= minimumSize {
                 interactionState = .adjusting
@@ -418,7 +463,57 @@ final class AreaSelectionView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        previewWindow(at: CGPoint(x: point.x + screen.frame.minX, y: point.y + screen.frame.minY))
         updateCursor(at: point)
+    }
+
+    func previewWindow(at screenPoint: CGPoint) {
+        guard isAwaitingSelection, canPreviewWindow?() ?? true else { return }
+        guard screen.frame.contains(screenPoint) else {
+            hoveredTarget = nil
+            selectionRect = .zero
+            showOverlay = false
+            needsDisplay = true
+            return
+        }
+        if let container = buttonContainer,
+           container.frame.contains(CGPoint(x: screenPoint.x - screen.frame.minX, y: screenPoint.y - screen.frame.minY)) { return }
+        hoveredTarget = targetAtPoint?(screenPoint)
+        selectionRect = hoveredTarget?.screenRect.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY).intersection(bounds) ?? .zero
+        showOverlay = hoveredTarget != nil
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard isAwaitingSelection else { return }
+        hoveredTarget = nil
+        selectionRect = .zero
+        showOverlay = false
+        needsDisplay = true
+    }
+
+    private func lockTarget(_ target: WindowSelectionTarget) {
+        delegate?.areaSelectionViewDidBeginDrawing(self)
+        switch target {
+        case .area(let rect):
+            selectedWindow = nil
+            selectionRect = rect.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY).intersection(bounds)
+            interactionState = .adjusting
+            showOverlay = true
+            showActionButtons()
+        case .window(let window, let rect):
+            selectWindow(window, screenRect: rect)
+        }
+        hoveredTarget = nil
+    }
+
+    private func beginPointing(at point: CGPoint) {
+        let global = CGPoint(x: point.x + screen.frame.minX, y: point.y + screen.frame.minY)
+        let target = targetAtPoint?(global)
+        hoveredTarget = nil
+        selectionRect = target?.screenRect.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY).intersection(bounds) ?? .zero
+        showOverlay = target != nil
+        interactionState = .pointing(origin: point, target: target)
     }
 
     // MARK: - Drawing
@@ -715,6 +810,7 @@ final class AreaSelectionView: NSView {
     /// Begins a new drawing operation, notifying the delegate to clear other screens
     private func beginDrawing(at point: CGPoint) {
         controls.isFullScreen = false
+        hoveredTarget = nil
         interactionState = .drawing(origin: point)
         selectionRect = .zero
         showOverlay = true
@@ -851,17 +947,25 @@ final class AreaSelectionView: NSView {
     }
 
     private func confirmSelectionIfValid() {
+        if isAwaitingSelection, let hoveredTarget { lockTarget(hoveredTarget) }
         guard selectionRect.width >= minimumSize && selectionRect.height >= minimumSize else { return }
 
         // Convert from view coordinates to screen coordinates
         // The view fills the panel, which covers the screen frame
         let screenOrigin = screen.frame.origin
-        let screenRect = CGRect(
+        var screenRect = CGRect(
             x: screenOrigin.x + selectionRect.origin.x,
             y: screenOrigin.y + selectionRect.origin.y,
             width: selectionRect.width,
             height: selectionRect.height
         )
+
+        // A window can span displays. Its capture and border must use the same
+        // complete frame even though this view only draws the part on its screen.
+        if let selectedWindow {
+            screenRect = WindowHitRegion.appKitRect(WindowHitRegion.currentFrame(for: selectedWindow.windowID) ?? selectedWindow.frame,
+                primaryScreenTop: NSScreen.screens.first?.frame.maxY ?? 0)
+        }
 
         delegate?.areaSelectionView(self, didConfirmSelection: screenRect, on: screen)
     }

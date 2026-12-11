@@ -15,10 +15,11 @@ final class SelectionBorderFrame {
     init() {}
 
     private var panel: NSPanel?
+    private var trackingTimer: Timer?
 
     /// Shows the dashed border frame at the given screen-coordinate rect.
     /// - Parameter screenRect: Rectangle in NSScreen coordinates (bottom-left origin)
-    func show(screenRect: CGRect) {
+    func show(screenRect: CGRect, windowID: CGWindowID? = nil) {
         dismiss()
 
         let panel = NSPanel(
@@ -41,10 +42,28 @@ final class SelectionBorderFrame {
         panel.orderFront(nil)
 
         self.panel = panel
+        if let windowID {
+            trackingTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateFrame(for: windowID) }
+            }
+        }
+    }
+
+    private func updateFrame(for id: CGWindowID) {
+        guard let panel else { return }
+        guard let frame = WindowHitRegion.currentFrame(for: id) else {
+            panel.orderOut(nil)
+            return
+        }
+        let rect = WindowHitRegion.appKitRect(frame, primaryScreenTop: NSScreen.screens.first?.frame.maxY ?? 0)
+        if panel.frame != rect { panel.setFrame(rect, display: true) }
+        if !panel.isVisible { panel.orderFront(nil) }
     }
 
     /// Removes the border frame from screen.
     func dismiss() {
+        trackingTimer?.invalidate()
+        trackingTimer = nil
         panel?.orderOut(nil)
         panel?.close()
         panel = nil

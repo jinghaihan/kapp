@@ -5,6 +5,54 @@ import ScreenCaptureKit
 
 @MainActor
 struct SelectionModeTests {
+    @Test func clickingAPreviewLocksTheContentAreaAndMouseMovementDoesNotReselect() throws {
+        let screen = try #require(NSScreen.main)
+        let view = AreaSelectionView(frame: CGRect(x: 0, y: 0, width: 600, height: 400),
+                                     screen: screen, model: RecorderModel())
+        let observer = SelectionObserver()
+        view.delegate = observer
+        let rect = CGRect(x: screen.frame.minX + 40, y: screen.frame.minY + 70, width: 450, height: 280)
+        view.targetAtPoint = { _ in .area(rect) }
+        view.previewWindow(at: CGPoint(x: rect.midX, y: rect.midY))
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: CGPoint(x: 100, y: 100)))
+        // Normal mouse jitter must not turn a click into a manual crop.
+        view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: CGPoint(x: 102, y: 101)))
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: CGPoint(x: 102, y: 101)))
+        view.targetAtPoint = { _ in .area(CGRect(x: 0, y: 0, width: 50, height: 50)) }
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: CGPoint(x: 300, y: 300)))
+        confirm(view)
+        #expect(observer.rect == rect)
+        #expect(view.selectedWindow == nil, "A web content area must not capture the entire browser window.")
+    }
+
+    @Test func draggingOverridesTheAutomaticallyDetectedArea() throws {
+        let screen = try #require(NSScreen.main)
+        let view = AreaSelectionView(frame: CGRect(x: 0, y: 0, width: 600, height: 400),
+                                     screen: screen, model: RecorderModel())
+        let observer = SelectionObserver()
+        view.delegate = observer
+        view.targetAtPoint = { _ in .area(screen.frame) }
+        draw(view, from: CGPoint(x: 100, y: 80), to: CGPoint(x: 400, y: 250))
+        confirm(view)
+        #expect(observer.rect == CGRect(x: screen.frame.minX + 100, y: screen.frame.minY + 80,
+                                       width: 300, height: 170))
+    }
+
+    @Test func clickingOutsideALockedAreaSelectsAnotherTarget() throws {
+        let screen = try #require(NSScreen.main)
+        let view = AreaSelectionView(frame: CGRect(x: 0, y: 0, width: 600, height: 400),
+                                     screen: screen, model: RecorderModel())
+        let observer = SelectionObserver()
+        view.delegate = observer
+        draw(view, from: CGPoint(x: 30, y: 40), to: CGPoint(x: 200, y: 180))
+        let rect = CGRect(x: screen.frame.minX + 300, y: screen.frame.minY + 50, width: 250, height: 300)
+        view.targetAtPoint = { _ in .area(rect) }
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: CGPoint(x: 450, y: 200)))
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: CGPoint(x: 450, y: 200)))
+        confirm(view)
+        #expect(observer.rect == rect)
+    }
+
     @Test func exitingFullScreenRestoresThePreviousArea() throws {
         let screen = try #require(NSScreen.main)
         let view = AreaSelectionView(frame: CGRect(x: 0, y: 0, width: 600, height: 400),
@@ -93,13 +141,14 @@ struct SelectionModeTests {
     }
 
     private func draw(_ view: AreaSelectionView, from start: CGPoint, to end: CGPoint) {
-        func event(_ type: NSEvent.EventType, at point: CGPoint) -> NSEvent {
-            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
-                               windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-        }
-        view.mouseDown(with: event(.leftMouseDown, at: start))
-        view.mouseDragged(with: event(.leftMouseDragged, at: end))
-        view.mouseUp(with: event(.leftMouseUp, at: end))
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: start))
+        view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: end))
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: end))
+    }
+
+    private func mouseEvent(_ type: NSEvent.EventType, at point: CGPoint) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                           windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
     }
 
     private func confirm(_ view: AreaSelectionView) {

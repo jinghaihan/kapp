@@ -58,7 +58,7 @@ final class RecorderModel {
     }
 
     func selectContent() async {
-        await selectArea(showWindowMenu: true)
+        await selectArea()
     }
 
     func start() async {
@@ -88,6 +88,8 @@ final class RecorderModel {
     }
 
     private func restoreSelectionBorder() {
-        if session.state.isRecording, let rect = selection?.screenRect { border.show(screenRect: rect) }
+        if session.state.isRecording, let rect = selection?.screenRect {
+            border.show(screenRect: rect, windowID: selection?.windowID)
+        }
     }
 }
